@@ -475,3 +475,162 @@
         (ok true)
     )
 )
+
+(define-constant ERR_SESSION_EXPIRED (err u400))
+(define-constant ERR_SESSION_NOT_FOUND (err u401))
+(define-constant ERR_SESSION_REVOKED (err u402))
+
+(define-data-var global-session-timeout uint u288)
+(define-data-var next-session-id uint u1)
+
+(define-map active-sessions
+    uint
+    {
+        user: principal,
+        created-at: uint,
+        last-activity: uint,
+        expires-at: uint,
+        device-fingerprint: (buff 32),
+        revoked: bool,
+    }
+)
+
+(define-map user-session-ids
+    principal
+    (list 10 uint)
+)
+
+(define-private (generate-session-id)
+    (let ((current-id (var-get next-session-id)))
+        (var-set next-session-id (+ current-id u1))
+        current-id
+    )
+)
+
+(define-private (is-session-valid (session-id uint))
+    (match (map-get? active-sessions session-id)
+        session-data (and
+            (not (get revoked session-data))
+            (<= burn-block-height (get expires-at session-data))
+        )
+        false
+    )
+)
+
+(define-private (cleanup-expired-sessions (user principal))
+    (let ((session-ids (default-to (list) (map-get? user-session-ids user))))
+        (map-set user-session-ids user (filter is-session-valid session-ids))
+        true
+    )
+)
+
+(define-public (create-session (device-fingerprint (buff 32)))
+    (let (
+            (user tx-sender)
+            (session-id (generate-session-id))
+            (current-height burn-block-height)
+            (expiry-height (+ current-height (var-get global-session-timeout)))
+            (existing-sessions (default-to (list) (map-get? user-session-ids user)))
+        )
+        (asserts! (is-some (map-get? user-profiles user)) ERR_NOT_REGISTERED)
+        (cleanup-expired-sessions user)
+        (map-set active-sessions session-id {
+            user: user,
+            created-at: current-height,
+            last-activity: current-height,
+            expires-at: expiry-height,
+            device-fingerprint: device-fingerprint,
+            revoked: false,
+        })
+        (map-set user-session-ids user
+            (unwrap-panic (as-max-len? (append existing-sessions session-id) u10))
+        )
+        (ok session-id)
+    )
+)
+
+(define-public (extend-session (session-id uint))
+    (let (
+            (user tx-sender)
+            (session-data (unwrap! (map-get? active-sessions session-id) ERR_SESSION_NOT_FOUND))
+            (current-height burn-block-height)
+            (new-expiry (+ current-height (var-get global-session-timeout)))
+        )
+        (asserts! (is-eq (get user session-data) user) ERR_UNAUTHORIZED)
+        (asserts! (not (get revoked session-data)) ERR_SESSION_REVOKED)
+        (asserts! (<= current-height (get expires-at session-data))
+            ERR_SESSION_EXPIRED
+        )
+        (map-set active-sessions session-id
+            (merge session-data {
+                last-activity: current-height,
+                expires-at: new-expiry,
+            })
+        )
+        (ok true)
+    )
+)
+
+(define-public (revoke-session (session-id uint))
+    (let (
+            (user tx-sender)
+            (session-data (unwrap! (map-get? active-sessions session-id) ERR_SESSION_NOT_FOUND))
+        )
+        (asserts! (is-eq (get user session-data) user) ERR_UNAUTHORIZED)
+        (map-set active-sessions session-id
+            (merge session-data { revoked: true })
+        )
+        (ok true)
+    )
+)
+
+(define-public (revoke-all-sessions)
+    (let (
+            (user tx-sender)
+            (session-ids (default-to (list) (map-get? user-session-ids user)))
+        )
+        (map revoke-user-session session-ids)
+        (map-set user-session-ids user (list))
+        (ok true)
+    )
+)
+
+(define-private (revoke-user-session (session-id uint))
+    (match (map-get? active-sessions session-id)
+        session-data (map-set active-sessions session-id
+            (merge session-data { revoked: true })
+        )
+        false
+    )
+)
+
+(define-public (emergency-revoke-all-sessions (target-user principal))
+    (let ((session-ids (default-to (list) (map-get? user-session-ids target-user))))
+        (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+        (map revoke-user-session session-ids)
+        (map-set user-session-ids target-user (list))
+        (ok true)
+    )
+)
+
+(define-read-only (get-session-info (session-id uint))
+    (ok (map-get? active-sessions session-id))
+)
+
+(define-read-only (get-user-active-sessions (user principal))
+    (let ((session-ids (default-to (list) (map-get? user-session-ids user))))
+        (ok (filter is-session-valid session-ids))
+    )
+)
+
+(define-read-only (is-session-active (session-id uint))
+    (ok (is-session-valid session-id))
+)
+
+(define-public (update-session-timeout (new-timeout uint))
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+        (var-set global-session-timeout new-timeout)
+        (ok true)
+    )
+)

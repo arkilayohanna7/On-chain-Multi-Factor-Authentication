@@ -634,3 +634,304 @@
         (ok true)
     )
 )
+
+(define-constant ERR_HIGH_RISK_AUTH (err u500))
+(define-constant ERR_RISK_THRESHOLD_EXCEEDED (err u501))
+(define-constant ERR_INSUFFICIENT_AUTH_FACTORS (err u502))
+
+(define-data-var base-risk-threshold uint u50)
+(define-data-var high-risk-threshold uint u80)
+(define-data-var next-event-id uint u1)
+
+(define-map user-risk-profiles
+    principal
+    {
+        last-auth-block: uint,
+        typical-auth-interval: uint,
+        device-change-count: uint,
+        failed-attempt-streak: uint,
+        current-risk-score: uint,
+        last-risk-update: uint,
+        baseline-established: bool,
+    }
+)
+
+(define-map risk-events
+    {
+        user: principal,
+        event-id: uint,
+    }
+    {
+        event-type: (string-ascii 20),
+        risk-weight: uint,
+        block-height: uint,
+        decay-rate: uint,
+    }
+)
+
+(define-private (get-next-event-id)
+    (let ((current-id (var-get next-event-id)))
+        (var-set next-event-id (+ current-id u1))
+        current-id
+    )
+)
+
+(define-private (calculate-time-anomaly-risk
+        (user principal)
+        (current-block uint)
+    )
+    (match (map-get? user-risk-profiles user)
+        profile (let (
+                (last-auth (get last-auth-block profile))
+                (typical-interval (get typical-auth-interval profile))
+                (time-diff (- current-block last-auth))
+            )
+            (if (and (> typical-interval u0) (get baseline-established profile))
+                (if (or (> time-diff (* typical-interval u3)) (< time-diff (/ typical-interval u3)))
+                    u25
+                    u0
+                )
+                u0
+            )
+        )
+        u0
+    )
+)
+
+(define-private (calculate-device-risk (user principal))
+    (match (map-get? user-risk-profiles user)
+        profile (let ((device-changes (get device-change-count profile)))
+            (if (>= device-changes u3)
+                u20
+                (* device-changes u5)
+            )
+        )
+        u0
+    )
+)
+
+(define-private (calculate-failure-streak-risk (user principal))
+    (match (map-get? user-risk-profiles user)
+        profile (let ((streak (get failed-attempt-streak profile)))
+            (if (>= streak u3)
+                u30
+                (* streak u10)
+            )
+        )
+        u0
+    )
+)
+
+(define-private (calculate-aggregate-risk-score (user principal))
+    (let (
+            (time-risk (calculate-time-anomaly-risk user burn-block-height))
+            (device-risk (calculate-device-risk user))
+            (failure-risk (calculate-failure-streak-risk user))
+            (base-risk u10)
+            (total-risk (+ base-risk time-risk device-risk failure-risk))
+        )
+        (if (> total-risk u100)
+            u100
+            total-risk
+        )
+    )
+)
+
+(define-private (record-risk-event
+        (user principal)
+        (event-type (string-ascii 20))
+        (risk-weight uint)
+    )
+    (let ((event-id (get-next-event-id)))
+        (map-set risk-events {
+            user: user,
+            event-id: event-id,
+        } {
+            event-type: event-type,
+            risk-weight: risk-weight,
+            block-height: burn-block-height,
+            decay-rate: u10,
+        })
+        event-id
+    )
+)
+
+(define-private (update-risk-profile-baseline (user principal))
+    (match (map-get? user-risk-profiles user)
+        profile (let (
+                (current-block burn-block-height)
+                (last-block (get last-auth-block profile))
+                (current-interval (- current-block last-block))
+                (existing-interval (get typical-auth-interval profile))
+                (new-interval (if (> existing-interval u0)
+                    (/ (+ existing-interval current-interval) u2)
+                    current-interval
+                ))
+            )
+            (map-set user-risk-profiles user
+                (merge profile {
+                    last-auth-block: current-block,
+                    typical-auth-interval: new-interval,
+                    baseline-established: true,
+                    last-risk-update: current-block,
+                })
+            )
+            true
+        )
+        false
+    )
+)
+
+(define-public (initialize-risk-profile)
+    (let ((user tx-sender))
+        (asserts! (is-some (map-get? user-profiles user)) ERR_NOT_REGISTERED)
+        (map-set user-risk-profiles user {
+            last-auth-block: burn-block-height,
+            typical-auth-interval: u0,
+            device-change-count: u0,
+            failed-attempt-streak: u0,
+            current-risk-score: u10,
+            last-risk-update: burn-block-height,
+            baseline-established: false,
+        })
+        (ok true)
+    )
+)
+
+(define-public (perform-risk-assessment)
+    (let (
+            (user tx-sender)
+            (risk-score (calculate-aggregate-risk-score user))
+            (profile (unwrap! (map-get? user-risk-profiles user) ERR_NOT_REGISTERED))
+        )
+        (map-set user-risk-profiles user
+            (merge profile {
+                current-risk-score: risk-score,
+                last-risk-update: burn-block-height,
+            })
+        )
+        (update-risk-profile-baseline user)
+        (ok risk-score)
+    )
+)
+
+(define-public (record-authentication-event (device-changed bool))
+    (let (
+            (user tx-sender)
+            (profile (unwrap! (map-get? user-risk-profiles user) ERR_NOT_REGISTERED))
+            (current-risk (get current-risk-score profile))
+        )
+        (if device-changed
+            (begin
+                (record-risk-event user "device-change" u15)
+                (map-set user-risk-profiles user
+                    (merge profile {
+                        device-change-count: (+ (get device-change-count profile) u1),
+                        failed-attempt-streak: u0,
+                    })
+                )
+            )
+            (map-set user-risk-profiles user
+                (merge profile { failed-attempt-streak: u0 })
+            )
+        )
+        (update-risk-profile-baseline user)
+        (ok true)
+    )
+)
+
+(define-public (record-failed-authentication)
+    (let (
+            (user tx-sender)
+            (profile (unwrap! (map-get? user-risk-profiles user) ERR_NOT_REGISTERED))
+            (new-streak (+ (get failed-attempt-streak profile) u1))
+        )
+        (record-risk-event user "failed-auth" u20)
+        (map-set user-risk-profiles user
+            (merge profile { failed-attempt-streak: new-streak })
+        )
+        (ok true)
+    )
+)
+
+(define-public (validate-risk-based-auth (required-factors uint))
+    (let (
+            (user tx-sender)
+            (risk-score (calculate-aggregate-risk-score user))
+            (base-threshold (var-get base-risk-threshold))
+            (high-threshold (var-get high-risk-threshold))
+        )
+        (asserts! (is-some (map-get? user-risk-profiles user)) ERR_NOT_REGISTERED)
+        (if (>= risk-score high-threshold)
+            (begin
+                (asserts! (>= required-factors u3) ERR_INSUFFICIENT_AUTH_FACTORS)
+                (record-risk-event user "high-risk-auth" u10)
+                (ok "high-risk")
+            )
+            (if (>= risk-score base-threshold)
+                (begin
+                    (asserts! (>= required-factors u2)
+                        ERR_INSUFFICIENT_AUTH_FACTORS
+                    )
+                    (ok "medium-risk")
+                )
+                (ok "low-risk")
+            )
+        )
+    )
+)
+
+(define-public (reset-risk-profile)
+    (let (
+            (user tx-sender)
+            (profile (unwrap! (map-get? user-risk-profiles user) ERR_NOT_REGISTERED))
+        )
+        (map-set user-risk-profiles user
+            (merge profile {
+                device-change-count: u0,
+                failed-attempt-streak: u0,
+                current-risk-score: u10,
+            })
+        )
+        (ok true)
+    )
+)
+
+(define-read-only (get-user-risk-score (user principal))
+    (match (map-get? user-risk-profiles user)
+        profile (ok (get current-risk-score profile))
+        ERR_NOT_REGISTERED
+    )
+)
+
+(define-read-only (get-risk-profile (user principal))
+    (ok (map-get? user-risk-profiles user))
+)
+
+(define-read-only (get-risk-level-recommendation (user principal))
+    (match (map-get? user-risk-profiles user)
+        profile (let ((risk-score (get current-risk-score profile)))
+            (if (>= risk-score (var-get high-risk-threshold))
+                (ok "require-3fa")
+                (if (>= risk-score (var-get base-risk-threshold))
+                    (ok "require-2fa")
+                    (ok "standard-auth")
+                )
+            )
+        )
+        ERR_NOT_REGISTERED
+    )
+)
+
+(define-public (update-risk-thresholds
+        (base-threshold uint)
+        (high-threshold uint)
+    )
+    (begin
+        (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+        (asserts! (< base-threshold high-threshold) ERR_INVALID_CODE)
+        (var-set base-risk-threshold base-threshold)
+        (var-set high-risk-threshold high-threshold)
+        (ok true)
+    )
+)

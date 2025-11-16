@@ -997,10 +997,12 @@
 
 (define-private (reset-rate-limit-window (user principal))
     (let ((tracking (unwrap! (map-get? rate-limit-tracking user) false)))
-        (map-set rate-limit-tracking user (merge tracking {
-            attempts-in-window: u0,
-            window-start-block: burn-block-height,
-        }))
+        (map-set rate-limit-tracking user
+            (merge tracking {
+                attempts-in-window: u0,
+                window-start-block: burn-block-height,
+            })
+        )
         true
     )
 )
@@ -1008,23 +1010,23 @@
 (define-private (increment-attempt-counter (user principal))
     (match (map-get? rate-limit-tracking user)
         tracking (let (
-            (current-block burn-block-height)
-            (window-size (var-get rate-limit-window))
-            (in-current-window (is-within-current-window 
-                (get window-start-block tracking) 
-                current-block 
-                window-size
-            ))
-        )
+                (current-block burn-block-height)
+                (window-size (var-get rate-limit-window))
+                (in-current-window (is-within-current-window (get window-start-block tracking)
+                    current-block window-size
+                ))
+            )
             (if in-current-window
-                (map-set rate-limit-tracking user (merge tracking {
-                    attempts-in-window: (+ (get attempts-in-window tracking) u1),
-                }))
+                (map-set rate-limit-tracking user
+                    (merge tracking { attempts-in-window: (+ (get attempts-in-window tracking) u1) })
+                )
                 (begin
-                    (map-set rate-limit-tracking user (merge tracking {
-                        attempts-in-window: u1,
-                        window-start-block: current-block,
-                    }))
+                    (map-set rate-limit-tracking user
+                        (merge tracking {
+                            attempts-in-window: u1,
+                            window-start-block: current-block,
+                        })
+                    )
                     true
                 )
             )
@@ -1051,41 +1053,43 @@
 
 (define-public (check-rate-limit)
     (let (
-        (user tx-sender)
-        (tracking (unwrap! (map-get? rate-limit-tracking user) ERR_NOT_REGISTERED))
-        (current-block burn-block-height)
-        (max-attempts-window (var-get max-attempts-per-window))
-        (window-size (var-get rate-limit-window))
-    )
-        (asserts! (not (get permanently-locked tracking)) ERR_ACCOUNT_LOCKED)
-        (asserts! (>= current-block (get current-lockout-end tracking)) ERR_COOLDOWN_ACTIVE)
-        (let (
-            (in-current-window (is-within-current-window 
-                (get window-start-block tracking) 
-                current-block 
-                window-size
-            ))
-            (attempts (if in-current-window 
-                (get attempts-in-window tracking) 
-                u0
-            ))
+            (user tx-sender)
+            (tracking (unwrap! (map-get? rate-limit-tracking user) ERR_NOT_REGISTERED))
+            (current-block burn-block-height)
+            (max-attempts-window (var-get max-attempts-per-window))
+            (window-size (var-get rate-limit-window))
         )
+        (asserts! (not (get permanently-locked tracking)) ERR_ACCOUNT_LOCKED)
+        (asserts! (>= current-block (get current-lockout-end tracking))
+            ERR_COOLDOWN_ACTIVE
+        )
+        (let (
+                (in-current-window (is-within-current-window (get window-start-block tracking)
+                    current-block window-size
+                ))
+                (attempts (if in-current-window
+                    (get attempts-in-window tracking)
+                    u0
+                ))
+            )
             (if (>= attempts max-attempts-window)
                 (let (
-                    (new-violations (+ (get consecutive-violations tracking) u1))
-                    (total-viols (+ (get total-violations tracking) u1))
-                    (lockout-duration (calculate-lockout-duration new-violations))
-                    (lockout-end (+ current-block lockout-duration))
-                    (should-perm-lock (>= total-viols (var-get permanent-lockout-threshold)))
-                )
-                    (map-set rate-limit-tracking user (merge tracking {
-                        consecutive-violations: new-violations,
-                        current-lockout-end: lockout-end,
-                        total-violations: total-viols,
-                        permanently-locked: should-perm-lock,
-                        attempts-in-window: u0,
-                        window-start-block: current-block,
-                    }))
+                        (new-violations (+ (get consecutive-violations tracking) u1))
+                        (total-viols (+ (get total-violations tracking) u1))
+                        (lockout-duration (calculate-lockout-duration new-violations))
+                        (lockout-end (+ current-block lockout-duration))
+                        (should-perm-lock (>= total-viols (var-get permanent-lockout-threshold)))
+                    )
+                    (map-set rate-limit-tracking user
+                        (merge tracking {
+                            consecutive-violations: new-violations,
+                            current-lockout-end: lockout-end,
+                            total-violations: total-viols,
+                            permanently-locked: should-perm-lock,
+                            attempts-in-window: u0,
+                            window-start-block: current-block,
+                        })
+                    )
                     ERR_RATE_LIMITED
                 )
                 (begin
@@ -1099,28 +1103,35 @@
 
 (define-public (record-successful-auth-attempt)
     (let (
-        (user tx-sender)
-        (tracking (unwrap! (map-get? rate-limit-tracking user) ERR_NOT_REGISTERED))
-    )
-        (map-set rate-limit-tracking user (merge tracking {
-            consecutive-violations: u0,
-        }))
+            (user tx-sender)
+            (tracking (unwrap! (map-get? rate-limit-tracking user) ERR_NOT_REGISTERED))
+        )
+        (map-set rate-limit-tracking user
+            (merge tracking { consecutive-violations: u0 })
+        )
         (ok true)
     )
 )
 
 (define-public (reset-user-rate-limits)
     (let (
-        (user tx-sender)
-        (tracking (unwrap! (map-get? rate-limit-tracking user) ERR_NOT_REGISTERED))
-    )
-        (asserts! (>= burn-block-height (+ (get current-lockout-end tracking) (var-get rate-limit-window))) ERR_COOLDOWN_ACTIVE)
-        (map-set rate-limit-tracking user (merge tracking {
-            attempts-in-window: u0,
-            window-start-block: burn-block-height,
-            consecutive-violations: u0,
-            current-lockout-end: u0,
-        }))
+            (user tx-sender)
+            (tracking (unwrap! (map-get? rate-limit-tracking user) ERR_NOT_REGISTERED))
+        )
+        (asserts!
+            (>= burn-block-height
+                (+ (get current-lockout-end tracking) (var-get rate-limit-window))
+            )
+            ERR_COOLDOWN_ACTIVE
+        )
+        (map-set rate-limit-tracking user
+            (merge tracking {
+                attempts-in-window: u0,
+                window-start-block: burn-block-height,
+                consecutive-violations: u0,
+                current-lockout-end: u0,
+            })
+        )
         (ok true)
     )
 )
@@ -1128,13 +1139,15 @@
 (define-public (admin-unlock-account (target-user principal))
     (let ((tracking (unwrap! (map-get? rate-limit-tracking target-user) ERR_NOT_REGISTERED)))
         (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
-        (map-set rate-limit-tracking target-user (merge tracking {
-            permanently-locked: false,
-            current-lockout-end: u0,
-            consecutive-violations: u0,
-            attempts-in-window: u0,
-            window-start-block: burn-block-height,
-        }))
+        (map-set rate-limit-tracking target-user
+            (merge tracking {
+                permanently-locked: false,
+                current-lockout-end: u0,
+                consecutive-violations: u0,
+                attempts-in-window: u0,
+                window-start-block: burn-block-height,
+            })
+        )
         (ok true)
     )
 )
@@ -1142,10 +1155,12 @@
 (define-public (emergency-lock-account (target-user principal))
     (let ((tracking (unwrap! (map-get? rate-limit-tracking target-user) ERR_NOT_REGISTERED)))
         (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
-        (map-set rate-limit-tracking target-user (merge tracking {
-            permanently-locked: true,
-            current-lockout-end: u999999999,
-        }))
+        (map-set rate-limit-tracking target-user
+            (merge tracking {
+                permanently-locked: true,
+                current-lockout-end: u999999999,
+            })
+        )
         (ok true)
     )
 )
@@ -1153,19 +1168,20 @@
 (define-read-only (get-rate-limit-status (user principal))
     (match (map-get? rate-limit-tracking user)
         tracking (let (
-            (current-block burn-block-height)
-            (window-size (var-get rate-limit-window))
-            (in-window (is-within-current-window 
-                (get window-start-block tracking) 
-                current-block 
-                window-size
-            ))
-            (attempts (if in-window (get attempts-in-window tracking) u0))
-            (is-locked (or 
-                (get permanently-locked tracking)
-                (< current-block (get current-lockout-end tracking))
-            ))
-        )
+                (current-block burn-block-height)
+                (window-size (var-get rate-limit-window))
+                (in-window (is-within-current-window (get window-start-block tracking)
+                    current-block window-size
+                ))
+                (attempts (if in-window
+                    (get attempts-in-window tracking)
+                    u0
+                ))
+                (is-locked (or
+                    (get permanently-locked tracking)
+                    (< current-block (get current-lockout-end tracking))
+                ))
+            )
             (ok {
                 attempts-remaining: (- (var-get max-attempts-per-window) attempts),
                 is-locked: is-locked,
@@ -1181,9 +1197,9 @@
 (define-read-only (get-time-until-unlock (user principal))
     (match (map-get? rate-limit-tracking user)
         tracking (let (
-            (current-block burn-block-height)
-            (lockout-end (get current-lockout-end tracking))
-        )
+                (current-block burn-block-height)
+                (lockout-end (get current-lockout-end tracking))
+            )
             (if (>= current-block lockout-end)
                 (ok u0)
                 (ok (- lockout-end current-block))
@@ -1195,7 +1211,7 @@
 
 (define-read-only (is-account-locked (user principal))
     (match (map-get? rate-limit-tracking user)
-        tracking (ok (or 
+        tracking (ok (or
             (get permanently-locked tracking)
             (< burn-block-height (get current-lockout-end tracking))
         ))
@@ -1217,5 +1233,59 @@
         (var-set base-lockout-duration base-lockout)
         (var-set permanent-lockout-threshold perm-threshold)
         (ok true)
+    )
+)
+
+(define-read-only (get-user-security-overview (user principal))
+    (let (
+            (profile-opt (map-get? user-profiles user))
+            (registered (is-some profile-opt))
+            (auth-session-opt (map-get? auth-sessions user))
+            (auth-verified (match auth-session-opt
+                session (get verified session)
+                false
+            ))
+            (totp-data-opt (map-get? user-totp-secrets user))
+            (totp-enabled (match totp-data-opt
+                totp (get enabled totp)
+                false
+            ))
+            (risk-profile-opt (map-get? user-risk-profiles user))
+            (risk-score (match risk-profile-opt
+                profile (get current-risk-score profile)
+                u0
+            ))
+            (high-threshold (var-get high-risk-threshold))
+            (base-threshold (var-get base-risk-threshold))
+            (risk-level (if (>= risk-score high-threshold)
+                "require-3fa"
+                (if (>= risk-score base-threshold)
+                    "require-2fa"
+                    "standard-auth"
+                )
+            ))
+            (rate-tracking-opt (map-get? rate-limit-tracking user))
+            (is-locked (match rate-tracking-opt
+                tracking (or
+                    (get permanently-locked tracking)
+                    (< burn-block-height (get current-lockout-end tracking))
+                )
+                false
+            ))
+            (guardian-count-val (default-to u0 (map-get? guardian-count user)))
+            (session-ids (default-to (list) (map-get? user-session-ids user)))
+            (active-session-ids (filter is-session-valid session-ids))
+            (active-session-count (len active-session-ids))
+        )
+        (ok {
+            registered: registered,
+            auth-verified: auth-verified,
+            totp-enabled: totp-enabled,
+            risk-score: risk-score,
+            risk-level: risk-level,
+            is-locked: is-locked,
+            guardians: guardian-count-val,
+            active-sessions: active-session-count,
+        })
     )
 )
